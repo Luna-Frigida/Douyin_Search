@@ -1,0 +1,37 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# ---- 虚拟环境 ----
+.venv/
+venv/
+env/
+
+# ---- PyInstaller 打包产物 ----
+build/
+dist/
+*.spec
+
+# ---- 运行期数据：含 CK（登录 cookie）与采集结果，不要提交 ----
+data/
+out/
+*.log
+
+# ---- 真实 cookie 一律不入库；如需模板请用占位值 ----
+cookies.txt
+cookies.txt.example
+
+# ---- 本地配置（含本机浏览器路径） ----
+config.json
+
+# ---- IDE ----
+.idea/
+.vscode/
+
+# ---- 系统 ----
+Thumbs.db
+desktop.ini
+.DS_Store
