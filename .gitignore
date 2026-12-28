@@ -13,6 +13,8 @@ env/
 # ---- PyInstaller 打包产物 ----
 build/
 dist/
+dist_check/
+build_check/
 *.spec
 
 # ---- 运行期数据：含 CK（登录 cookie）与采集结果，不要提交 ----
@@ -26,6 +28,12 @@ cookies.txt.example
 
 # ---- 本地配置（含本机浏览器路径） ----
 config.json
+
+# ---- 发码器私钥与发放台账：绝对不要提交 ----
+# 私钥泄露等于任何人都能自己签发激活码；台账含客户机器码
+keygen/keys/
+keygen/data/
+*.tmp
 
 # ---- IDE ----
 .idea/

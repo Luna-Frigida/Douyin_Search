@@ -4,9 +4,12 @@
 
 ## 启动
 
-右上角「配色」可以切换背景色（雾灰 / 米杏 / 雾蓝 / 灰绿 / 淡紫），会记住选择。
-
 双击 **启动.bat**（或 `run.py`）。
+
+**第一次打开会先出现激活窗口**：复制里面的机器码发给作者，拿到激活码粘贴进来，
+激活成功后才进主界面。详见下面的「授权与激活」。
+
+右上角「配色」可以切换背景色（雾灰 / 米杏 / 雾蓝 / 灰绿 / 淡紫），会记住选择。
 
 首次在新机器运行：
 
@@ -38,6 +41,8 @@ python -m pip install -r requirements.txt
 
 **日志**
 - 底部实时输出当前关键词、第几页、每页多少主播、累计多少认证。
+- 底部右侧显示「授权：剩余 N 天」，到期会自动停止采集；右上角「授权」可查看机器码、
+  授权状态，或粘贴新激活码续期。
 
 ## 输出
 
@@ -69,6 +74,95 @@ JSON 字段：
 
 每次点「开始爬取」，所有 CK 都会重新请求一次验证，不会直接沿用上次的「失效/验证码」状态；通过就改回「正常」继续跑，仍然失败才跳过。
 
+## 授权与激活（商用）
+
+纯离线：没有服务器，客户端只做验签、机器绑定和到期判断。
+私钥只在你手里，客户拿到的 exe 里只有公钥，所以别人无法自己造激活码。
+
+### 一、机器码
+
+机器码由 `MachineGuid` + 主板 UUID 哈希而成，与下面这条 PowerShell 完全等价：
+
+```powershell
+$g=(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid
+$u=(Get-CimInstance Win32_ComputerSystemProduct).UUID
+$s=("DS|V1|$g|$u").ToUpperInvariant()
+$h=[System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($s))
+-join ($h[0..15] | ForEach-Object { $_.ToString('X2') })
+```
+
+三种取法，结果一致：
+
+- 客户打开软件，激活窗口直接显示，点「复制机器码」就能发给你；
+- `抖音直播采集.exe --machine-code` 在命令行打印（只有 ASCII，控制台不会乱码）；
+- `抖音直播采集.exe --license-status` 查看授权状态，中文详情写进 `data/license_status.txt`；
+- 上面那条 PowerShell。
+
+重装系统、换主板/硬盘、虚拟机克隆都可能改变机器码，这时需要重新发码。
+
+### 二、发码器（中控）
+
+双击 **发码器.bat**（等价于 `.venv\Scripts\pythonw.exe keygen\main.py`），只有你能用：
+
+1. 粘贴客户发来的机器码（会自动校验格式）；
+2. 选时长：1/3/7/15/30/90/180/365 天、自定义天数、指定到期日、永久；
+3. 需要的话填备注（订单号、客户昵称）；
+4. 点「生成激活码」，弹窗里点「复制激活码」发给客户。
+
+签发记录在 `keygen/data/ledger.json`，界面上能看到每张码的机器码、到期时间、剩余天数。
+给同一台机器再发码就是续费；界面会提示它已经有未过期授权。
+「校验激活码」可以核对客户手里那张码是否有效、是否配错机器。
+
+到期时间按**签发时刻**算（不是首次激活时刻），因为离线环境下客户端时间不可信。
+
+### 三、客户激活
+
+1. 客户第一次打开软件 → 只出现激活窗口，主界面不会创建；
+2. 客户复制机器码发给你；
+3. 你把激活码发回去，客户粘贴 → 点「激活」；
+4. 之后正常使用，主界面底部显示「授权：剩余 N 天」，右上角「授权」可查看信息或换新码。
+
+激活码约 177 个字符（含 `DS1-` 前缀和分隔符），只能复制粘贴，不适合手敲。
+一个激活码只认一台机器：复制到别的电脑会因为机器码对不上而拒绝。
+
+### 四、到期与时钟
+
+- 到期后启动直接被挡在激活窗口，运行中的会自动停止采集并提示；
+- 本地记了见过的最晚时间 `last_seen`，之后按 max(当前时间, last_seen) 判断，
+  所以「用到到期再把时钟调回去」没用；
+- 时钟比记录早 24 小时以上会提示「系统时间被调早了」。
+
+离线方案绕不过去的部分：重装系统、删掉 `data/license.json`、或者直接改程序，
+都能清零或绕过这些记录。想更严只能上服务器校验或加密狗。
+
+### 五、密钥
+
+| 文件 | 作用 | 能否泄露 |
+|---|---|---|
+| `licensing/public_key.py` | 客户端内置公钥 | 可以，跟着 exe 发布 |
+| `keygen/keys/ed25519_private.hex` | 签发私钥 | **绝对不能** |
+
+- 私钥丢了就再也签不出客户端认的激活码，请离线备份（U 盘 / 密码管理器）；
+- 私钥泄露 = 任何人都能自己发码，需要马上轮换；
+- 轮换：`python tools/gen_keys.py --force`，公钥会写进 `licensing/public_key.py`，
+  然后重新打包客户端。**已有的激活码会全部失效**，只能给老客户重新发。
+- 不要把 `keygen/` 目录（含私钥和台账）发给客户或代理商。
+
+### 六、自测
+
+```powershell
+.venv\Scripts\python.exe tools\test_license.py
+```
+
+覆盖签发/激活往返、一码一机、篡改、过期、永久授权、时钟回拨、台账去重，共 21 项。
+
+### 七、已知限制
+
+- PyInstaller 打包的 Python 程序能被解包，授权校验只是提高门槛，挡不住专门破解；
+- 激活码较长，必须复制粘贴；
+- 一台机器一张码，客户换机器/重装系统要重新发码，属于纯离线方案的固有成本；
+- 没有在线撤销：码发出去、客户不联网也能用到到期。
+
 ## 代码结构
 
 ```
@@ -78,6 +172,10 @@ app/ui.py         主界面
 app/engine.py     采集线程、CK 轮换、限流切换
 app/browser.py    内嵌浏览器（手动过验证码）
 app/store.py      本地状态与表格导入
+app/activation.py 激活窗口（机器码 / 粘贴激活码 / 授权状态）
+licensing/        离线授权：机器码、激活码编解码、Ed25519 验签、到期判断
+keygen/           发码器（只在自己的机器上跑，含私钥）
+tools/            密钥生成、授权自测
 dy/client.py      直播搜索 / 用户主页 / 当前账号
 dy/abogus.py      a_bogus 签名（纯 Python）
 dy/fingerprint.py 指纹（按 cookie 里的屏幕/硬件对齐）
@@ -127,8 +225,14 @@ dy/sm3.py         SM3
   --hidden-import DrissionPage --collect-data DrissionPage ^
   --hidden-import app.browser --hidden-import app.engine ^
   --hidden-import app.store --hidden-import app.ui ^
+  --hidden-import app.activation --hidden-import licensing ^
+  --hidden-import licensing.core --hidden-import licensing.crypto ^
+  --collect-all cryptography ^
   run.py
 ```
 
 去掉 `--onefile` 就是文件夹版。打包后可用 `抖音直播采集.exe --selftest` 自检，
 结果写在 exe 旁边的 `data/selftest.log`。
+
+打包给客户的版本里**不要**包含 `keygen/`、`keygen/keys/`、`tools/gen_keys.py`，
+私钥一旦跟着 exe 发出去，整套授权就废了。客户端只依赖 `licensing/`（公钥 + 校验逻辑）。

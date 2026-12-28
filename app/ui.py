@@ -5,7 +5,7 @@ import re
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, Qt
+from PySide6.QtCore import QLocale, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QDoubleValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from licensing import core as license_core
 
 from .engine import CrawlWorker, ResolveWorker
 from .store import (
@@ -148,7 +150,7 @@ class PasteDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, license_guard: bool = True):
         super().__init__()
         self.store = Store()
         self.crawl: CrawlWorker | None = None
@@ -157,6 +159,9 @@ class MainWindow(QMainWindow):
         self.active_cookie: int | None = None
         self.active_kw: int | None = None
         self._start_index = 0
+        self._license_guard = license_guard
+        self._license_blocked = False
+        self._license_timer: QTimer | None = None
         self.setWindowTitle("抖音直播 · 认证主播采集")
         self.resize(1180, 860)
         self.setMinimumSize(1100, 720)
@@ -169,6 +174,13 @@ class MainWindow(QMainWindow):
         self._refresh_cookies()
         self._refresh_keywords()
         self._refresh_start_button()
+        self._refresh_license_label(license_core.current_status())
+        if license_guard:
+            # 运行中每分钟复查一次：到期立刻停掉采集
+            self._license_timer = QTimer(self)
+            self._license_timer.setInterval(60_000)
+            self._license_timer.timeout.connect(self._check_license)
+            self._license_timer.start()
         self._log("就绪。先导入 CK 与关键词，选择起始关键词后开始。")
 
     # ---------------- 主题 / 间隔 ----------------
@@ -203,6 +215,52 @@ class MainWindow(QMainWindow):
         self.edit_interval.setText(f"{value:.1f}")
         self.store.settings["interval"] = value
 
+    # ---------------- 授权 ----------------
+    def _refresh_license_label(self, status=None):
+        status = status or license_core.current_status()
+        if status.active:
+            if status.perpetual:
+                text, color = "授权：永久", "#15803d"
+            else:
+                text = f"授权：剩余 {status.days_left} 天（{status.expires_text} 到期）"
+                color = (
+                    "#b45309"
+                    if (status.days_left or 0) <= license_core.WARN_DAYS
+                    else "#15803d"
+                )
+        elif status.state == "none":
+            text, color = "授权：未激活", "#dc2626"
+        else:
+            text, color = "授权：已失效", "#dc2626"
+        self.lbl_license.setText(text)
+        self.lbl_license.setStyleSheet(f"color: {color};")
+
+    def _show_license(self):
+        from .activation import show_license_info
+
+        show_license_info(self)
+        status = license_core.current_status()
+        self._refresh_license_label(status)
+        if status.active and self._license_blocked:
+            self._license_blocked = False
+            QMessageBox.information(self, "授权已恢复", "授权已恢复，现在可以继续使用。")
+
+    def _check_license(self):
+        status = license_core.current_status()
+        self._refresh_license_label(status)
+        if status.active or self._license_blocked:
+            return
+
+        self._license_blocked = True
+        if self.crawl and self.crawl.isRunning():
+            self.crawl.stop()
+            self.btn_stop.setEnabled(False)
+        QMessageBox.warning(
+            self,
+            "授权失效",
+            f"{status.message}\n\n采集已停止。点右上角「授权」重新输入激活码。",
+        )
+
     # ---------------- UI ----------------
     def _build(self):
         root = QWidget(objectName="root")
@@ -224,8 +282,11 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(14, 0, 14, 0)
         self.lbl_state = QLabel("就绪", objectName="footerText")
         self.lbl_stats = QLabel("关键词 0 · 认证 0", objectName="footerText")
+        self.lbl_license = QLabel("授权 —", objectName="footerText")
         layout.addWidget(self.lbl_state)
         layout.addStretch(1)
+        layout.addWidget(self.lbl_license)
+        layout.addSpacing(12)
         layout.addWidget(self.lbl_stats)
         return footer
 
@@ -239,6 +300,9 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.addLayout(box)
         row.addStretch(1)
+        self.btn_license = QPushButton("授权")
+        self.btn_license.clicked.connect(self._show_license)
+        row.addWidget(self.btn_license)
         self.theme_btn = QPushButton("配色")
         self.theme_menu = QMenu(self.theme_btn)
         for name in THEMES:
@@ -754,6 +818,15 @@ class MainWindow(QMainWindow):
     def _start(self):
         if self.crawl and self.crawl.isRunning():
             return
+        status = license_core.current_status()
+        if not status.active:
+            self._refresh_license_label(status)
+            QMessageBox.warning(
+                self,
+                "授权无效",
+                f"{status.message}\n\n请点右上角「授权」输入有效激活码后再采集。",
+            )
+            return
         if not self.store.cookies:
             QMessageBox.information(self, "提示", "请先导入或添加 CK")
             return
@@ -834,6 +907,8 @@ class MainWindow(QMainWindow):
 
     # ---------------- 关闭 ----------------
     def closeEvent(self, event):  # noqa: N802
+        if self._license_timer is not None:
+            self._license_timer.stop()
         if self.crawl and self.crawl.isRunning():
             self.crawl.stop()
             if not self.crawl.wait(3000):

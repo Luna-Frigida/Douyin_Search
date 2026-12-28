@@ -69,7 +69,8 @@ def _selftest() -> int:
     try:
         from app.ui import MainWindow
 
-        win = MainWindow()
+        # 自检不该被授权状态影响，也不该触发定时任务
+        win = MainWindow(license_guard=False)
         # 自检不要覆盖用户的状态文件
         win.store.save = lambda: None
     except Exception:
@@ -195,6 +196,53 @@ def _browser_gui_test() -> int:
 
 
 def main():
+    if "--license-status" in sys.argv:
+        # 排查用：控制台只打 ASCII，中文详情写 data/license_status.txt，
+        # 免得客户控制台是 GBK 时看到乱码。退出码 0 = 有效，3 = 未激活/已失效
+        from licensing import core
+
+        status = core.current_status()
+        machine = core.machine_code_safe() or "(read failed)"
+        if status.perpetual:
+            expires_ascii = "perpetual"
+        elif status.expires_at:
+            expires_ascii = core.fmt_time(status.expires_at)
+        else:
+            expires_ascii = "-"
+        print(f"machine_code={machine}")
+        print(f"state={status.state} reason={status.reason}")
+        print(f"expires_at={expires_ascii}")
+        print(f"days_left={status.days_left if status.days_left is not None else '-'}")
+        detail = _app_dir() / "data" / "license_status.txt"
+        try:
+            detail.parent.mkdir(parents=True, exist_ok=True)
+            detail.write_text(
+                "\n".join(
+                    [
+                        f"机器码：{machine}",
+                        f"状态：{status.state}（{status.reason}）",
+                        f"说明：{status.message}",
+                        f"到期：{status.expires_text}",
+                        f"剩余天数：{status.days_left if status.days_left is not None else '—'}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            print(f"detail={detail}")
+        except OSError:
+            pass
+        sys.exit(0 if status.active else 3)
+
+    if "--machine-code" in sys.argv:
+        from licensing import core
+
+        machine = core.machine_code_safe()
+        if not machine:
+            print("读取机器码失败：请确认 WMI 服务正常", file=sys.stderr)
+            sys.exit(1)
+        print(machine)
+        sys.exit(0)
+
     if "--browser-gui-test" in sys.argv:
         sys.exit(_browser_gui_test())
 
